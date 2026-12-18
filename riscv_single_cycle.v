@@ -1,241 +1,549 @@
-`timescale 1ns / 1ps
 
-module riscv_single_cycle #(
-    parameter IMEM_WORDS = 256,
-    parameter DMEM_WORDS = 256
-)(
-    input  wire        clk,
-    input  wire        rst_n,
-    output wire [31:0] pc_out,
-    output wire [31:0] alu_result_out
+ //====================================================
+ // 1. PROGRAM COUNTER
+ //====================================================
+
+module Program_Counter(
+    input clk, areset,
+    input [31:0] PC_in,
+    output reg [31:0] PC_out
 );
 
-    // ---------------------------------------------------------
-    // Program Counter & Instruction Fetch
-    // ---------------------------------------------------------
-    reg  [31:0] pc;
-    wire [31:0] pc_plus_4 = pc + 32'd4;
-    wire [31:0] inst;
+always @(posedge clk or posedge areset) begin
+    if(areset)
+        PC_out <= 32'b0;
+    else
+        PC_out <= PC_in;
+end
 
-    reg [31:0] imem [0:IMEM_WORDS-1];
-    assign inst = imem[pc[31:2]]; // Word-aligned PC
+endmodule
 
-    // ---------------------------------------------------------
-    // Instruction Fields
-    // ---------------------------------------------------------
-    wire [6:0] opcode = inst[6:0];
-    wire [4:0] rd     = inst[11:7];
-    wire [2:0] funct3 = inst[14:12];
-    wire [4:0] rs1    = inst[19:15];
-    wire [4:0] rs2    = inst[24:20];
-    wire [6:0] funct7 = inst[31:25];
 
-    // ---------------------------------------------------------
-    // Immediate Generator (I, S, B, U, J)
-    // ---------------------------------------------------------
-    wire [31:0] imm_i = {{20{inst[31]}}, inst[31:20]};
-    wire [31:0] imm_s = {{20{inst[31]}}, inst[31:25], inst[11:7]};
-    wire [31:0] imm_b = {{19{inst[31]}}, inst[31], inst[7], inst[30:25], inst[11:8], 1'b0};
-    wire [31:0] imm_u = {inst[31:12], 12'b0};
-    wire [31:0] imm_j = {{11{inst[31]}}, inst[19:12], inst[20], inst[30:21], 1'b0};
+//====================================================
+// 2. PC + 4
+//====================================================
 
-    reg [31:0] imm_ext;
-    always @(*) begin
-        case (opcode)
-            7'b0010011, // OP-IMM (addi, etc.)
-            7'b0000011: // LOAD (lw)
-                imm_ext = imm_i;
-            7'b0100011: // STORE (sw)
-                imm_ext = imm_s;
-            7'b1100011: // BRANCH (beq, bne)
-                imm_ext = imm_b;
-            7'b0110111: // LUI
-                imm_ext = imm_u;
-            7'b1101111: // JAL
-                imm_ext = imm_j;
-            default:
-                imm_ext = 32'b0;
-        endcase
+module pc_4(
+    input [31:0] fromPC,
+    output [31:0] nextPC
+);
+
+assign nextPC = fromPC + 32'd4;
+
+endmodule
+
+
+//====================================================
+// 3. INSTRUCTION MEMORY
+//====================================================
+
+module Instruct_mem(
+    input clk,
+    input areset,
+    input [31:0] read_address,
+    output [31:0] inst_out
+);
+
+reg [31:0] I_mem [0:63];
+integer k;
+
+always @(posedge areset) begin
+    for(k=0; k<64; k=k+1)
+        I_mem[k] <= 32'b0;
+end
+
+assign inst_out = I_mem[read_address[7:2]];
+
+endmodule
+
+
+//====================================================
+// 4. REGISTER FILE
+//====================================================
+
+module Register_file(
+    input clk, areset, RegWrite,
+    input [4:0] rs1, rs2, rd,
+    input [31:0] write_data,
+    output [31:0] read_data1, read_data2
+);
+
+reg [31:0] regs [0:31];
+integer k;
+
+always @(posedge clk or posedge areset) begin
+
+    if(areset) begin
+        for(k=0; k<32; k=k+1)
+            regs[k] <= 32'b0;
     end
 
-    // ---------------------------------------------------------
-    // Main Control Unit
-    // ---------------------------------------------------------
-    reg       reg_write;
-    reg       alu_src_b;     // 0: rs2, 1: imm_ext
-    reg       mem_write;
-    reg [1:0] result_src;    // 00: ALU, 01: Mem, 10: PC+4
-    reg       branch;
-    reg       jump;
-    reg [1:0] alu_op;        // 00: add/load/store, 01: branch sub, 10: R/I-type, 11: pass imm (LUI)
-
-    always @(*) begin
-        reg_write  = 1'b0;
-        alu_src_b  = 1'b0;
-        mem_write  = 1'b0;
-        result_src = 2'b00;
-        branch     = 1'b0;
-        jump       = 1'b0;
-        alu_op     = 2'b00;
-
-        case (opcode)
-            7'b0110011: begin // R-type
-                reg_write  = 1'b1;
-                alu_src_b  = 1'b0;
-                result_src = 2'b00;
-                alu_op     = 2'b10;
-            end
-            7'b0010011: begin // I-type ALU
-                reg_write  = 1'b1;
-                alu_src_b  = 1'b1;
-                result_src = 2'b00;
-                alu_op     = 2'b10;
-            end
-            7'b0000011: begin // LW
-                reg_write  = 1'b1;
-                alu_src_b  = 1'b1;
-                result_src = 2'b01;
-                alu_op     = 2'b00;
-            end
-            7'b0100011: begin // SW
-                alu_src_b  = 1'b1;
-                mem_write  = 1'b1;
-                alu_op     = 2'b00;
-            end
-            7'b1100011: begin // BRANCH
-                alu_src_b  = 1'b0;
-                branch     = 1'b1;
-                alu_op     = 2'b01;
-            end
-            7'b0110111: begin // LUI
-                reg_write  = 1'b1;
-                alu_src_b  = 1'b1;
-                result_src = 2'b00;
-                alu_op     = 2'b11;
-            end
-            7'b1101111: begin // JAL
-                reg_write  = 1'b1;
-                result_src = 2'b10;
-                jump       = 1'b1;
-            end
-            default: ;
-        endcase
+    else if(RegWrite && rd != 0) begin
+        regs[rd] <= write_data;
     end
 
-    // ---------------------------------------------------------
-    // Register File (x0 hardwired to 0)
-    // ---------------------------------------------------------
-    reg  [31:0] regs [0:31];
-    wire [31:0] rd1 = (rs1 == 5'd0) ? 32'd0 : regs[rs1];
-    wire [31:0] rd2 = (rs2 == 5'd0) ? 32'd0 : regs[rs2];
+end
 
-    reg  [31:0] write_back_data;
-    wire [31:0] alu_result;
-    wire [31:0] mem_rdata;
+assign read_data1 = (rs1 == 0) ? 32'b0 : regs[rs1];
+assign read_data2 = (rs2 == 0) ? 32'b0 : regs[rs2];
 
-    always @(*) begin
-        case (result_src)
-            2'b00:   write_back_data = alu_result;
-            2'b01:   write_back_data = mem_rdata;
-            2'b10:   write_back_data = pc_plus_4;
-            default: write_back_data = alu_result;
-        endcase
-    end
+endmodule
 
-    integer i;
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            for (i = 0; i < 32; i = i + 1) begin
-                regs[i] <= 32'd0;
-            end
-        end else if (reg_write && (rd != 5'd0)) begin
-            regs[rd] <= write_back_data;
+
+//====================================================
+// 5. IMMEDIATE EXTENDER
+//====================================================
+
+module Imm_ext(
+    input [6:0] opcode,
+    input [31:0] inst,
+    output reg [31:0] ext
+);
+
+always @(*) begin
+
+    case(opcode)
+
+        // I-type (LW)
+        7'b0000011:
+            ext = {{20{inst[31]}}, inst[31:20]};
+
+        // S-type (SW)
+        7'b0100011:
+            ext = {{20{inst[31]}},
+                   inst[31:25], inst[11:7]};
+
+        // B-type (BEQ)
+        7'b1100011:
+            ext = {{19{inst[31]}},
+                   inst[31], inst[7],
+                   inst[30:25], inst[11:8], 1'b0};
+
+        default:
+            ext = 32'b0;
+
+    endcase
+
+end
+
+endmodule
+
+
+//====================================================
+// 6. CONTROL UNIT
+//====================================================
+
+module control_unit(
+    input [6:0] inst,
+    output reg branch,
+    output reg memRead,
+    output reg memToReg,
+    output reg [1:0] ALUop,
+    output reg memWrite,
+    output reg ALUsrc,
+    output reg RegWrite
+);
+
+always @(*) begin
+
+    // Default values
+    branch   = 0;
+    memRead  = 0;
+    memToReg = 0;
+    ALUop    = 2'b00;
+    memWrite = 0;
+    ALUsrc   = 0;
+    RegWrite = 0;
+
+    case(inst)
+
+        // R-type
+        7'b0110011: begin
+            ALUsrc   = 0;
+            memToReg = 0;
+            RegWrite = 1;
+            ALUop    = 2'b10;
         end
-    end
 
-    // ---------------------------------------------------------
-    // ALU Control & ALU
-    // ---------------------------------------------------------
-    localparam [3:0]
-        ALU_ADD    = 4'b0000,
-        ALU_SUB    = 4'b0001,
-        ALU_AND    = 4'b0010,
-        ALU_OR     = 4'b0011,
-        ALU_XOR    = 4'b0100,
-        ALU_SLT    = 4'b0101,
-        ALU_SLTU   = 4'b0110,
-        ALU_PASS_B = 4'b0111;
-
-    reg [3:0] alu_ctrl;
-    always @(*) begin
-        alu_ctrl = ALU_ADD;
-        case (alu_op)
-            2'b00: alu_ctrl = ALU_ADD;
-            2'b01: alu_ctrl = ALU_SUB;
-            2'b11: alu_ctrl = ALU_PASS_B;
-            2'b10: begin
-                case (funct3)
-                    3'b000: alu_ctrl = ((opcode == 7'b0110011) && (funct7 == 7'b0100000)) ? ALU_SUB : ALU_ADD;
-                    3'b111: alu_ctrl = ALU_AND;
-                    3'b110: alu_ctrl = ALU_OR;
-                    3'b100: alu_ctrl = ALU_XOR;
-                    3'b010: alu_ctrl = ALU_SLT;
-                    3'b011: alu_ctrl = ALU_SLTU;
-                    default: alu_ctrl = ALU_ADD;
-                endcase
-            end
-            default: alu_ctrl = ALU_ADD;
-        endcase
-    end
-
-    wire [31:0] src_a = rd1;
-    wire [31:0] src_b = alu_src_b ? imm_ext : rd2;
-
-    reg [31:0] alu_out_reg;
-    always @(*) begin
-        case (alu_ctrl)
-            ALU_ADD:    alu_out_reg = src_a + src_b;
-            ALU_SUB:    alu_out_reg = src_a - src_b;
-            ALU_AND:    alu_out_reg = src_a & src_b;
-            ALU_OR:     alu_out_reg = src_a | src_b;
-            ALU_XOR:    alu_out_reg = src_a ^ src_b;
-            ALU_SLT:    alu_out_reg = ($signed(src_a) < $signed(src_b)) ? 32'd1 : 32'd0;
-            ALU_SLTU:   alu_out_reg = (src_a < src_b) ? 32'd1 : 32'd0;
-            ALU_PASS_B: alu_out_reg = src_b;
-            default:    alu_out_reg = 32'd0;
-        endcase
-    end
-    assign alu_result = alu_out_reg;
-
-    wire zero = (alu_result == 32'd0);
-    wire branch_taken = branch && (
-        (funct3 == 3'b000 && zero)  || // beq
-        (funct3 == 3'b001 && !zero)    // bne
-    );
-
-    wire [31:0] pc_target = pc + imm_ext;
-    wire [31:0] pc_next   = (jump || branch_taken) ? pc_target : pc_plus_4;
-
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n)
-            pc <= 32'd0;
-        else
-            pc <= pc_next;
-    end
-
-    // ---------------------------------------------------------
-    // Data Memory (Word-aligned)
-    // ---------------------------------------------------------
-    reg [31:0] dmem [0:DMEM_WORDS-1];
-    assign mem_rdata = dmem[alu_result[31:2]];
-
-    always @(posedge clk) begin
-        if (mem_write) begin
-            dmem[alu_result[31:2]] <= rd2;
+        // LW
+        7'b0000011: begin
+            ALUsrc   = 1;
+            memToReg = 1;
+            RegWrite = 1;
+            memRead  = 1;
+            ALUop    = 2'b00;
         end
+
+        // SW
+        7'b0100011: begin
+            ALUsrc   = 1;
+            memWrite = 1;
+            ALUop    = 2'b00;
+        end
+
+        // BEQ
+        7'b1100011: begin
+            branch = 1;
+            ALUop  = 2'b01;
+        end
+
+    endcase
+
+end
+
+endmodule
+
+
+//====================================================
+// 7. ALU UNIT
+//====================================================
+
+module ALU_unit(
+    input [31:0] A, B,
+    input [3:0] control_in,
+    output reg [31:0] ALU_res,
+    output zero
+);
+
+always @(*) begin
+
+    case(control_in)
+
+        // AND
+        4'b0000:
+            ALU_res = A & B;
+
+        // OR
+        4'b0001:
+            ALU_res = A | B;
+
+        // ADD
+        4'b0010:
+            ALU_res = A + B;
+
+        // SUB
+        4'b0110:
+            ALU_res = A - B;
+
+        default:
+            ALU_res = 32'b0;
+
+    endcase
+
+end
+
+assign zero = (A == B);
+
+endmodule
+
+
+//====================================================
+// 8. ALU CONTROL
+//====================================================
+
+module ALU_Control(
+    input [1:0] ALUop,
+    input func7,
+    input [2:0] func3,
+    output reg [3:0] control_out
+);
+
+always @(*) begin
+
+    case(ALUop)
+
+        // LW and SW: ADD
+        2'b00:
+            control_out = 4'b0010;
+
+        // BEQ: SUB
+        2'b01:
+            control_out = 4'b0110;
+
+        // R-type
+        2'b10: begin
+
+            case({func7,func3})
+
+                // ADD
+                4'b0_000:
+                    control_out = 4'b0010;
+
+                // SUB
+                4'b1_000:
+                    control_out = 4'b0110;
+
+                // AND
+                4'b0_111:
+                    control_out = 4'b0000;
+
+                // OR
+                4'b0_110:
+                    control_out = 4'b0001;
+
+                default:
+                    control_out = 4'b0010;
+
+            endcase
+
+        end
+
+        default:
+            control_out = 4'b0010;
+
+    endcase
+
+end
+
+endmodule
+
+
+//====================================================
+// 9. DATA MEMORY
+//====================================================
+
+module data_memory(
+    input clk, areset, memWrite, memRead,
+    input [31:0] read_address, write_data,
+    output [31:0] memData_out
+);
+
+reg [31:0] D_mem [0:63];
+integer k;
+
+always @(posedge clk or posedge areset) begin
+
+    if(areset) begin
+        for(k=0; k<64; k=k+1)
+            D_mem[k] <= 32'b0;
     end
 
-    assign pc_out         = pc;
-    assign alu_result_out = alu_result;
+    else if(memWrite) begin
+        D_mem[read_address[7:2]] <= write_data;
+    end
+
+end
+
+assign memData_out =
+    memRead ? D_mem[read_address[7:2]] : 32'b0;
+
+endmodule
+
+
+//====================================================
+// 10. MULTIPLEXER 1
+//====================================================
+
+module mux1(
+    input sel1,
+    input [31:0] A1, B1,
+    output [31:0] mux1_out
+);
+
+assign mux1_out = sel1 ? B1 : A1;
+
+endmodule
+
+
+//====================================================
+// 11. MULTIPLEXER 2
+//====================================================
+
+module mux2(
+    input sel2,
+    input [31:0] A2, B2,
+    output [31:0] mux2_out
+);
+
+assign mux2_out = sel2 ? B2 : A2;
+
+endmodule
+
+
+//====================================================
+// 12. MULTIPLEXER 3
+//====================================================
+
+module mux3(
+    input sel3,
+    input [31:0] A3, B3,
+    output [31:0] mux3_out
+);
+
+assign mux3_out = sel3 ? B3 : A3;
+
+endmodule
+
+
+//====================================================
+// 13. AND LOGIC
+//====================================================
+
+module and_logic(
+    input branch, zero,
+    output and_out
+);
+
+assign and_out = branch & zero;
+
+endmodule
+
+
+//====================================================
+// 14. ADDER
+//====================================================
+
+module adder(
+    input [31:0] in1, in2,
+    output [31:0] sum_out
+);
+
+assign sum_out = in1 + in2;
+
+endmodule
+
+
+//====================================================
+// 15. TOP MODULE
+//====================================================
+
+module top(input clk, areset);
+wire [31:0] PC_top, inst_top;
+wire [31:0] rd1_top, rd2_top, ext_top;
+wire [31:0] mux1_top, sum_out_top, nextToPc_top;
+wire [31:0] PC_in_top, address_top;
+wire [31:0] memData_top, WriteBack_top;
+
+wire regWrite_top, ALUsrc_top, branch_top;
+wire zero_top, sel2_top, memToReg_top;
+wire memWrite_top, memRead_top;
+
+wire [1:0] ALUop_top;
+wire [3:0] control_top;
+
+
+// PC
+Program_Counter pc(
+    clk, areset, PC_in_top, PC_top
+);
+
+
+// PC + 4
+pc_4 pc4(
+    PC_top, nextToPc_top
+);
+
+
+// Instruction Memory
+Instruct_mem intmem(
+    clk, areset, PC_top, inst_top
+);
+
+
+// Register File
+Register_file rf(
+    clk, areset, regWrite_top,
+    inst_top[19:15],
+    inst_top[24:20],
+    inst_top[11:7],
+    WriteBack_top,
+    rd1_top,
+    rd2_top
+);
+
+
+// Immediate Extender
+Imm_ext imex(
+    inst_top[6:0],
+    inst_top,
+    ext_top
+);
+
+
+// Control Unit
+control_unit cu(
+    inst_top[6:0],
+    branch_top,
+    memRead_top,
+    memToReg_top,
+    ALUop_top,
+    memWrite_top,
+    ALUsrc_top,
+    regWrite_top
+);
+
+
+// ALU Control
+ALU_Control ac(
+    ALUop_top,
+    inst_top[30],
+    inst_top[14:12],
+    control_top
+);
+
+
+// ALU input MUX
+mux1 m1(
+    ALUsrc_top,
+    rd2_top,
+    ext_top,
+    mux1_top
+);
+
+
+// ALU
+ALU_unit au(
+    rd1_top,
+    mux1_top,
+    control_top,
+    address_top,
+    zero_top
+);
+
+
+// Branch target adder
+adder ad(
+    PC_top,
+    ext_top,
+    sum_out_top
+);
+
+
+// Branch AND logic
+and_logic andg(
+    branch_top,
+    zero_top,
+    sel2_top
+);
+
+
+// Next PC MUX
+mux2 add_mux(
+    sel2_top,
+    nextToPc_top,
+    sum_out_top,
+    PC_in_top
+);
+
+
+// Data Memory
+data_memory dm(
+    clk,
+    areset,
+    memWrite_top,
+    memRead_top,
+    address_top,
+    rd2_top,
+    memData_top
+);
+
+
+// Writeback MUX
+mux3 mem_mux(
+    memToReg_top,
+    address_top,
+    memData_top,
+    WriteBack_top
+);
 
 endmodule
