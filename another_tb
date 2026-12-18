@@ -1,0 +1,133 @@
+`timescale 1ns/1ps
+
+module top_tb;
+
+    reg clk, areset;
+    integer cycles;
+    integer errors;
+    real start_time, end_time;
+    real execution_time;
+
+    top dut (
+        .clk(clk),
+        .areset(areset)
+    );
+
+    always #5 clk = ~clk;
+
+    initial begin
+
+        clk = 0;
+        areset = 1;
+        cycles = 0;
+        errors = 0;
+
+        #12;
+        areset = 0;
+
+        // Initialize registers
+        dut.rf.regs[1] = 10;
+        dut.rf.regs[2] = 5;
+
+        // Load instructions
+        dut.intmem.I_mem[0] = 32'h002081B3; // ADD
+        dut.intmem.I_mem[1] = 32'h40208233; // SUB
+        dut.intmem.I_mem[2] = 32'h0020F2B3; // AND
+        dut.intmem.I_mem[3] = 32'h0020E333; // OR
+        dut.intmem.I_mem[4] = 32'h00302023; // SW
+        dut.intmem.I_mem[5] = 32'h00002383; // LW
+        dut.intmem.I_mem[6] = 32'h00618463; // BEQ
+        dut.intmem.I_mem[7] = 32'h00108433; // Skipped
+        dut.intmem.I_mem[8] = 32'h002084B3; // ADD
+
+        // Start measurement
+        start_time = $realtime;
+
+        // Count active clock cycles
+        repeat(8) begin
+            @(posedge clk);
+            cycles = cycles + 1;
+        end
+
+        @(negedge clk);
+        end_time = $realtime;
+
+        execution_time = end_time - start_time;
+
+        // Check results
+        $display("\n===== FUNCTIONAL TEST =====");
+
+        if(dut.rf.regs[3] == 15)
+            $display("ADD : PASS");
+        else begin
+            $display("ADD : FAIL");
+            errors = errors + 1;
+        end
+
+        if(dut.rf.regs[4] == 5)
+            $display("SUB : PASS");
+        else begin
+            $display("SUB : FAIL");
+            errors = errors + 1;
+        end
+
+        if(dut.rf.regs[5] == 0)
+            $display("AND : PASS");
+        else begin
+            $display("AND : FAIL");
+            errors = errors + 1;
+        end
+
+        if(dut.rf.regs[6] == 15)
+            $display("OR : PASS");
+        else begin
+            $display("OR : FAIL");
+            errors = errors + 1;
+        end
+
+        if(dut.rf.regs[7] == 15)
+            $display("LW : PASS");
+        else begin
+            $display("LW : FAIL");
+            errors = errors + 1;
+        end
+
+        if(dut.rf.regs[8] == 0)
+            $display("BEQ : PASS");
+        else begin
+            $display("BEQ : FAIL");
+            errors = errors + 1;
+        end
+
+        if(dut.rf.regs[9] == 15)
+            $display("BRANCH TARGET : PASS");
+        else begin
+            $display("BRANCH TARGET : FAIL");
+            errors = errors + 1;
+        end
+
+        if(dut.dm.D_mem[0] == 15)
+            $display("SW : PASS");
+        else begin
+            $display("SW : FAIL");
+            errors = errors + 1;
+        end
+
+        // Performance report
+        $display("\n===== PERFORMANCE REPORT =====");
+        $display("Clock period       = 10 ns");
+        $display("Instructions       = 8 executed");
+        $display("Clock cycles       = %0d", cycles);
+        $display("CPI                = %0.2f", cycles/8.0);
+        $display("Execution time     = %0.2f ns", execution_time);
+        $display("Target frequency   = 100 MHz");
+
+        if(errors == 0)
+            $display("\nALL TESTS PASSED");
+        else
+            $display("\nTOTAL FAILURES = %0d", errors);
+
+        $finish;
+    end
+
+endmodule
